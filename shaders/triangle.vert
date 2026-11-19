@@ -1,12 +1,18 @@
 #version 450
 
-layout(location = 0) flat out float face_shade;
+layout(location = 0) flat out vec3 world_normal;
+layout(location = 1) out vec3 world_position;
 
 layout(push_constant) uniform FigureSettings {
     vec4 rgba;
     vec4 rotation;
     vec4 position;
     vec4 scale;
+
+    vec4 camera_position;
+    vec4 camera_rotation;
+    float camera_fov;
+
     int perspective;
 } settings;
 
@@ -81,9 +87,31 @@ void main() {
 
     point = rotation_z * rotation_x * rotation_y * point;
     point += settings.position.xyz;
+    world_position = point;
 
-    // Камера находится в точке (0, 0, 5) и смотрит вдоль -Z.
-    point.z -= 5.0;
+    float pitch = settings.camera_rotation.x;
+    float yaw = settings.camera_rotation.y;
+    float roll = settings.camera_rotation.z;
+
+    vec3 forward = vec3(
+        cos(pitch) * sin(yaw),
+        sin(pitch),
+        -cos(pitch) * cos(yaw)
+    );
+
+    vec3 right = normalize(cross(forward, vec3(0.0, 1.0, 0.0)));
+    vec3 up = cross(right, forward);
+
+    vec3 camera_right = cos(roll) * right + sin(roll) * up;
+    vec3 camera_up = -sin(roll) * right + cos(roll) * up;
+
+    vec3 relative = point - settings.camera_position.xyz;
+
+    point = vec3(
+        dot(relative, camera_right),
+        dot(relative, camera_up),
+        -dot(relative, forward)
+    );
 
     float near_plane = 0.1;
     float far_plane = 20.0;
@@ -96,7 +124,7 @@ void main() {
     );
 
     if (settings.perspective != 0) {
-        float f = 1.0 / tan(radians(25.0));
+        float f = 1.0 / tan(radians(settings.camera_fov * 0.5));
 
         projection = mat4(
             f, 0.0, 0.0, 0.0,
@@ -107,5 +135,23 @@ void main() {
     }
 
     gl_Position = projection * vec4(point, 1.0);
-    face_shade = 0.35 + 0.05 * float(face_id);
+    
+    int face_start = face_id * 5;
+
+    vec3 a = vertices[face_vertices[face_start]];
+    vec3 b = vertices[face_vertices[face_start + 1]];
+    vec3 c = vertices[face_vertices[face_start + 2]];
+
+    vec3 edge_ab = (b - a) * settings.scale.xyz;
+    vec3 edge_ac = (c - a) * settings.scale.xyz;
+
+    vec3 normal = normalize(cross(edge_ab, edge_ac));
+
+    if (dot(normal, a * settings.scale.xyz) < 0.0) {
+        normal = -normal;
+    }
+
+    world_normal = normalize(
+        rotation_z * rotation_x * rotation_y * normal
+    );
 }
