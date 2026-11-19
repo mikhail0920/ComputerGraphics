@@ -14,6 +14,7 @@ layout(push_constant) uniform FigureSettings {
     float camera_fov;
 
     int perspective;
+    int crystal_pass;
 } settings;
 
 const float t = (1.0 + sqrt(5.0)) / 2.0;

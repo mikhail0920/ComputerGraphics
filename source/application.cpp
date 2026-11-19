@@ -15,7 +15,7 @@ VkPipelineLayout pipeline_layout = VK_NULL_HANDLE;
 VkPipeline graphics_pipeline = VK_NULL_HANDLE;
 
 struct FigureSettings {
-    float color[4] = {0.0f, 1.0f, 0.0f, 1.0f};
+    float color[4] = {0.55f, 0.80f, 1.0f, 0.28f};
     float rotation[4] = {0.35f, 0.55f, 0.0f, 0.0f};
     float position[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     float scale[4] = {1.0f, 1.0f, 1.0f, 0.0f};
@@ -25,16 +25,17 @@ struct FigureSettings {
     float camera_fov = 50.0f;
 
     int32_t perspective = 1;
+	int32_t crystal_pass = 0;
 };
 
 FigureSettings figure_settings;
 
 struct LightingSettings {
-    float direction[4] = {-1.0f, -1.0f, -1.0f, 0.0f};
+    float direction[4] = {0.0f, 0.74f, -0.68f, 0.0f};
     float color[4] = {1.0f, 1.0f, 1.0f, 0.8f};
-    float ambient[4] = {1.0f, 1.0f, 1.0f, 0.12f};
+    float ambient[4] = {1.0f, 1.0f, 1.0f, 0.06f};
     float specular[4] = {1.0f, 1.0f, 1.0f, 0.0f};
-    float material[4] = {32.0f, 0.5f, 0.0f, 0.0f};
+    float material[4] = {96.0f, 1.0f, 0.0f, 0.0f};
 };
 
 LightingSettings lighting_settings;
@@ -233,11 +234,20 @@ bool create_graphics_pipeline(){
 	VkPipelineDepthStencilStateCreateInfo depth_stencil{};
 	depth_stencil.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
 	depth_stencil.depthTestEnable = VK_TRUE;
-	depth_stencil.depthWriteEnable = VK_TRUE;
+	depth_stencil.depthWriteEnable = VK_FALSE;
 	depth_stencil.depthCompareOp = VK_COMPARE_OP_LESS;
 
 	VkPipelineColorBlendAttachmentState color_attachment{};
-	color_attachment.blendEnable = VK_FALSE;
+	color_attachment.blendEnable = VK_TRUE;
+
+	color_attachment.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+	color_attachment.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+	color_attachment.colorBlendOp = VK_BLEND_OP_ADD;
+
+	color_attachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+	color_attachment.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+	color_attachment.alphaBlendOp = VK_BLEND_OP_ADD;
+
 	color_attachment.colorWriteMask =
 		VK_COLOR_COMPONENT_R_BIT |
 		VK_COLOR_COMPONENT_G_BIT |
@@ -378,6 +388,14 @@ void update([[maybe_unused]] double time) {
     ImGui::SliderFloat3("Position", figure_settings.position, -1.5f, 1.5f);
     ImGui::SliderFloat3("Scale", figure_settings.scale, 0.2f, 1.5f);
     ImGui::ColorEdit3("Albedo", figure_settings.color);
+	ImGui::SliderFloat(
+		"Opacity",
+		&figure_settings.color[3],
+		0.0f,
+		1.0f,
+		"%.2f",
+		ImGuiSliderFlags_AlwaysClamp
+	);
 
 	ImGui::Separator();
 	ImGui::Text("Camera");
@@ -543,15 +561,7 @@ void render(const graphics::internal::FrameData& fd) {
 
 	vkCmdSetScissor(fd.command_buffer, 0, 1, &scissor);
 
-	vkCmdPushConstants(
-		fd.command_buffer,
-		pipeline_layout,
-		VK_SHADER_STAGE_VERTEX_BIT |
-		VK_SHADER_STAGE_FRAGMENT_BIT,
-		0,
-		sizeof(figure_settings),
-		&figure_settings
-	);
+	
 
 	vkCmdBindDescriptorSets(
 		fd.command_buffer,
@@ -565,7 +575,21 @@ void render(const graphics::internal::FrameData& fd) {
 	);
 
 	if (upload_result == VK_SUCCESS) {
-		vkCmdDraw(fd.command_buffer, 108, 1, 0, 0);
+		for (int32_t pass = 0; pass < 2; ++pass) {
+			figure_settings.crystal_pass = pass;
+
+			vkCmdPushConstants(
+				fd.command_buffer,
+				pipeline_layout,
+				VK_SHADER_STAGE_VERTEX_BIT |
+				VK_SHADER_STAGE_FRAGMENT_BIT,
+				0,
+				sizeof(figure_settings),
+				&figure_settings
+			);
+
+			vkCmdDraw(fd.command_buffer, 108, 1, 0, 0);
+		}
 	}
 
 	vkCmdEndRenderPass(fd.command_buffer);
