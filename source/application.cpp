@@ -277,10 +277,10 @@ void render(const graphics::internal::FrameData& fd) {
 	);
 
 	const float side = static_cast<float>(
-    std::min(
-        context.swapchain_extent.width,
-        context.swapchain_extent.height
-    	)
+		std::min(
+			context.swapchain_extent.width,
+			context.swapchain_extent.height
+			)
 	);
 
 	VkViewport viewport{};
@@ -292,8 +292,6 @@ void render(const graphics::internal::FrameData& fd) {
 	viewport.height = side;
 	viewport.minDepth = 0.0f;
 	viewport.maxDepth = 1.0f;
-
-	vkCmdSetViewport(fd.command_buffer, 0, 1, &viewport);
 
 	vkCmdSetViewport(fd.command_buffer, 0, 1, &viewport);
 
