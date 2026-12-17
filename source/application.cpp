@@ -1,4 +1,7 @@
 #include "application.hpp"
+#include "dodecahedron.hpp"
+#include "upload.hpp"
+#include <cstddef>
 
 #include <imgui.h>
 
@@ -14,8 +17,7 @@ VkShaderModule fragment_shader = VK_NULL_HANDLE;
 VkPipelineLayout pipeline_layout = VK_NULL_HANDLE;
 VkPipeline graphics_pipeline = VK_NULL_HANDLE;
 
-struct FigureSettings {
-    float color[4] = {0.0f, 1.0f, 0.0f, 1.0f};
+struct alignas(16) FigureSettings {
     float rotation[4] = {0.35f, 0.55f, 0.0f, 0.0f};
     float position[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     float scale[4] = {1.0f, 1.0f, 1.0f, 0.0f};
@@ -39,12 +41,22 @@ struct LightingSettings {
 
 LightingSettings lighting_settings;
 
-VkBuffer lighting_buffer = VK_NULL_HANDLE;
-VmaAllocation lighting_allocation = nullptr;
+Buffer vertex_buffer, index_buffer, lighting_buffer, model_buffer;
+uint32_t model_stride{};
+VkDescriptorSetLayout material_layout{};
+VkDescriptorPool material_pool{};
+VkSampler sampler{};
+Texture enamel, brass, glow, wood, tiles, black;
+VkDescriptorSet materials[3]{};
 
-VkDescriptorSetLayout lighting_layout = VK_NULL_HANDLE;
-VkDescriptorPool lighting_pool = VK_NULL_HANDLE;
-VkDescriptorSet lighting_set = VK_NULL_HANDLE;
+struct Effect {
+    float time;
+    int32_t enabled;
+};
+float elapsed;
+bool animated[2]{};
+int selected[2]{0, 1};
+bool second_model = false;
 
 bool read_spirv(const char* path, std::vector<uint32_t>& code){
 	std::ifstream file(path, std::ios::binary | std::ios::ate);
@@ -74,106 +86,88 @@ bool create_shader_module(const std::vector<uint32_t>& code, VkShaderModule& mod
 	return result == VK_SUCCESS;
 }
 
-bool create_lighting_resources() {
-    auto& context = graphics::internal::context;
-
-    VkDescriptorSetLayoutBinding binding{};
-    binding.binding = 0;
-    binding.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-    binding.descriptorCount = 1;
-    binding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-
-    VkDescriptorSetLayoutCreateInfo layout_info{};
-    layout_info.sType =
-        VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    layout_info.bindingCount = 1;
-    layout_info.pBindings = &binding;
-
-    if (vkCreateDescriptorSetLayout(
-            context.device,
-            &layout_info,
-            nullptr,
-            &lighting_layout
-        ) != VK_SUCCESS) {
-        lighting_layout = VK_NULL_HANDLE;
+bool create_resources() {
+    Dodecahedron mesh;
+    if (!upload_geometry(vertex_buffer, mesh.vertices, sizeof(mesh.vertices), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT) ||
+        !upload_geometry(index_buffer, mesh.indices, sizeof(mesh.indices), VK_BUFFER_USAGE_INDEX_BUFFER_BIT))
         return false;
-    }
 
-    VkBufferCreateInfo buffer_info{};
-    buffer_info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-    buffer_info.size = sizeof(lighting_settings);
-    buffer_info.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
-    buffer_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-
-    VmaAllocationCreateInfo allocation_info{};
-    allocation_info.usage = VMA_MEMORY_USAGE_AUTO;
-    allocation_info.flags =
-        VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
-        VMA_ALLOCATION_CREATE_MAPPED_BIT;
-
-    if (vmaCreateBuffer(
-            context.allocator,
-            &buffer_info,
-            &allocation_info,
-            &lighting_buffer,
-            &lighting_allocation,
-            nullptr
-        ) != VK_SUCCESS) {
-        lighting_buffer = VK_NULL_HANDLE;
-        lighting_allocation = nullptr;
+    VkPhysicalDeviceProperties props;
+    vkGetPhysicalDeviceProperties(context.physical_device, &props);
+    const auto alignment = props.limits.minUniformBufferOffsetAlignment;
+    model_stride = (sizeof(FigureSettings) + alignment - 1) / alignment * alignment;
+    if (!model_buffer.create(2 * model_stride, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, true) ||
+        !lighting_buffer.create(sizeof(LightingSettings), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, true))
         return false;
-    }
 
-    VkDescriptorPoolSize pool_size{};
-    pool_size.type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-    pool_size.descriptorCount = 1;
-
-    VkDescriptorPoolCreateInfo pool_info{};
-    pool_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    pool_info.maxSets = 1;
-    pool_info.poolSizeCount = 1;
-    pool_info.pPoolSizes = &pool_size;
-
-    if (vkCreateDescriptorPool(
-            context.device,
-            &pool_info,
-            nullptr,
-            &lighting_pool
-        ) != VK_SUCCESS) {
-        lighting_pool = VK_NULL_HANDLE;
+    if (!enamel.load("textures/enamel.png") || !brass.load("textures/specular.png", VK_FORMAT_R8G8B8A8_UNORM) ||
+        !glow.load("textures/emissive.png") || !wood.load("textures/wood.png") ||
+        !tiles.load("textures/tiles.png") || !black.load("textures/black.png"))
         return false;
-    }
 
-    VkDescriptorSetAllocateInfo set_info{};
-    set_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-    set_info.descriptorPool = lighting_pool;
-    set_info.descriptorSetCount = 1;
-    set_info.pSetLayouts = &lighting_layout;
+    VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+    si.minFilter = si.magFilter = VK_FILTER_LINEAR;
+    si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    if (vkCreateSampler(context.device, &si, nullptr, &sampler) != VK_SUCCESS) return false;
 
-    if (vkAllocateDescriptorSets(
-            context.device,
-            &set_info,
-            &lighting_set
-        ) != VK_SUCCESS) {
-        lighting_set = VK_NULL_HANDLE;
+    constexpr auto frag = VK_SHADER_STAGE_FRAGMENT_BIT;
+    constexpr auto texture = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    VkDescriptorSetLayoutBinding bindings[] = {
+        {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, frag, nullptr},
+        {1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1, frag | VK_SHADER_STAGE_VERTEX_BIT, nullptr},
+        {2, texture, 1, frag, nullptr},
+        {3, texture, 1, frag, nullptr},
+        {4, texture, 1, frag, nullptr}
+    };
+    VkDescriptorSetLayoutCreateInfo layout{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    layout.bindingCount = 5;
+    layout.pBindings = bindings;
+    if (vkCreateDescriptorSetLayout(context.device, &layout, nullptr, &material_layout) != VK_SUCCESS)
         return false;
+
+    VkDescriptorPoolSize sizes[] = {
+        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 3},
+        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 3},
+        {texture, 9}
+    };
+    VkDescriptorPoolCreateInfo pool{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    pool.maxSets = 3;
+    pool.poolSizeCount = 3;
+    pool.pPoolSizes = sizes;
+    if (vkCreateDescriptorPool(context.device, &pool, nullptr, &material_pool) != VK_SUCCESS) return false;
+
+    VkDescriptorBufferInfo light{lighting_buffer.handle, 0, sizeof(LightingSettings)};
+    VkDescriptorBufferInfo model{model_buffer.handle, 0, sizeof(FigureSettings)};
+    VkImageView maps[3][3] = {
+        {enamel.view, brass.view, glow.view},
+        {wood.view, black.view, black.view},
+        {tiles.view, black.view, black.view}
+    };
+    for (int i = 0; i < 3; ++i) {
+        VkDescriptorSetAllocateInfo alloc{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        alloc.descriptorPool = material_pool;
+        alloc.descriptorSetCount = 1;
+        alloc.pSetLayouts = &material_layout;
+        if (vkAllocateDescriptorSets(context.device, &alloc, &materials[i]) != VK_SUCCESS) return false;
+
+        VkDescriptorImageInfo images[3]{};
+        VkWriteDescriptorSet writes[5]{};
+        for (int j = 0; j < 5; ++j) {
+            auto& write = writes[j];
+            write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            write.dstSet = materials[i];
+            write.dstBinding = j;
+            write.descriptorCount = 1;
+            write.descriptorType = bindings[j].descriptorType;
+            if (j < 2) {
+                write.pBufferInfo = j == 0 ? &light : &model;
+            } else {
+                images[j-2] = {sampler, maps[i][j-2], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+                write.pImageInfo = &images[j-2];
+            }
+        }
+        vkUpdateDescriptorSets(context.device, 5, writes, 0, nullptr);
     }
-
-    VkDescriptorBufferInfo descriptor_buffer{};
-    descriptor_buffer.buffer = lighting_buffer;
-    descriptor_buffer.offset = 0;
-    descriptor_buffer.range = sizeof(lighting_settings);
-
-    VkWriteDescriptorSet write{};
-    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    write.dstSet = lighting_set;
-    write.dstBinding = 0;
-    write.descriptorCount = 1;
-    write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-    write.pBufferInfo = &descriptor_buffer;
-
-    vkUpdateDescriptorSets(context.device, 1, &write, 0, nullptr);
-
     return true;
 }
 
@@ -195,6 +189,17 @@ bool create_graphics_pipeline(){
 	VkPipelineVertexInputStateCreateInfo vertex_input{};
     vertex_input.sType =
         VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+
+    VkVertexInputBindingDescription binding{0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX};
+    VkVertexInputAttributeDescription attributes[] = {
+        {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, position)},
+        {1, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, normal)},
+        {2, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(Vertex, uv)}
+    };
+    vertex_input.vertexBindingDescriptionCount = 1;
+    vertex_input.pVertexBindingDescriptions = &binding;
+    vertex_input.vertexAttributeDescriptionCount = 3;
+    vertex_input.pVertexAttributeDescriptions = attributes;
 
     VkPipelineInputAssemblyStateCreateInfo input_assembly{};
     input_assembly.sType =
@@ -253,16 +258,13 @@ bool create_graphics_pipeline(){
     auto& context = graphics::internal::context;
 
 	VkPushConstantRange settings_range{};
-	settings_range.stageFlags =
-		VK_SHADER_STAGE_VERTEX_BIT |
-		VK_SHADER_STAGE_FRAGMENT_BIT;
-	settings_range.offset = 0;
-	settings_range.size = sizeof(figure_settings);
+	settings_range.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    settings_range.size = sizeof(Effect);
 
-	VkPipelineLayoutCreateInfo layout_info{};
+    VkPipelineLayoutCreateInfo layout_info{};
 	layout_info.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
 	layout_info.setLayoutCount = 1;
-	layout_info.pSetLayouts = &lighting_layout;
+	layout_info.pSetLayouts = &material_layout;
 	layout_info.pushConstantRangeCount = 1;
 	layout_info.pPushConstantRanges = &settings_range;
 
@@ -318,7 +320,7 @@ bool initialize() {
 		return false;
 	}
 	
-	if (!create_lighting_resources() || !create_graphics_pipeline()) {
+	if (!create_resources() || !create_graphics_pipeline()) {
 		shutdown();
 		return false;
 	}
@@ -333,24 +335,15 @@ void shutdown() {
 	vkDestroyPipeline(context.device, graphics_pipeline, nullptr);
 	vkDestroyPipelineLayout(context.device, pipeline_layout, nullptr);
 
-	vkDestroyDescriptorPool(context.device, lighting_pool, nullptr);
-	vkDestroyDescriptorSetLayout(context.device, lighting_layout, nullptr);
+	vkDestroyDescriptorPool(context.device, material_pool, nullptr);
+    vkDestroyDescriptorSetLayout(context.device, material_layout, nullptr);
+    vkDestroySampler(context.device, sampler, nullptr);
+    for (Texture* tex : {&enamel, &brass, &glow, &wood, &tiles, &black})
+        tex->destroy();
+    for (Buffer* buffer : {&vertex_buffer, &index_buffer, &lighting_buffer, &model_buffer})
+        buffer->destroy();
 
-	if (lighting_buffer != VK_NULL_HANDLE) {
-		vmaDestroyBuffer(
-			context.allocator,
-			lighting_buffer,
-			lighting_allocation
-		);
-	}
-
-	lighting_set = VK_NULL_HANDLE;
-	lighting_pool = VK_NULL_HANDLE;
-	lighting_layout = VK_NULL_HANDLE;
-	lighting_buffer = VK_NULL_HANDLE;
-	lighting_allocation = nullptr;
-
-	vkDestroyShaderModule(context.device, fragment_shader, nullptr);
+    vkDestroyShaderModule(context.device, fragment_shader, nullptr);
 	vkDestroyShaderModule(context.device, vertex_shader, nullptr);
 	graphics_pipeline = VK_NULL_HANDLE;
 	pipeline_layout = VK_NULL_HANDLE;
@@ -359,8 +352,10 @@ void shutdown() {
 	vertex_shader = VK_NULL_HANDLE;
 }
 
-void update([[maybe_unused]] double time) {
-    ImGui::Begin("Lab 2", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
+void update(double time) {
+    elapsed = static_cast<float>(time);
+    ImGui::SetNextWindowPos({12, 12}, ImGuiCond_FirstUseEver);
+    ImGui::Begin("Lab 3", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
     ImGui::Text("Variant 10: dodecahedron");
 
     ImGui::RadioButton(
@@ -377,7 +372,14 @@ void update([[maybe_unused]] double time) {
 
     ImGui::SliderFloat3("Position", figure_settings.position, -1.5f, 1.5f);
     ImGui::SliderFloat3("Scale", figure_settings.scale, 0.2f, 1.5f);
-    ImGui::ColorEdit3("Albedo", figure_settings.color);
+    const char* names[] = {"Enamel + brass + glow", "Walnut", "Ceramic tiles"};
+    ImGui::Combo("Material A", &selected[0], names, 3);
+    ImGui::Checkbox("Animate A", &animated[0]);
+    ImGui::Checkbox("Second model", &second_model);
+    if (second_model) {
+        ImGui::Combo("Material B", &selected[1], names, 3);
+        ImGui::Checkbox("Animate B", &animated[1]);
+    }
 
 	ImGui::Separator();
 	ImGui::Text("Camera");
@@ -424,12 +426,16 @@ void update([[maybe_unused]] double time) {
     if (ImGui::Button("Reset all")) {
         figure_settings = FigureSettings{};
 		lighting_settings = LightingSettings{};
+        selected[0] = 0;
+        selected[1] = 1;
+        animated[0] = animated[1] = second_model = false;
     }
 
     ImGui::End();
 
-	ImGui::Begin(
-		"Light and material",
+	ImGui::SetNextWindowPos({ImGui::GetIO().DisplaySize.x - 12, 12}, ImGuiCond_FirstUseEver, {1, 0});
+    ImGui::Begin(
+        "Light and material",
 		nullptr,
 		ImGuiWindowFlags_AlwaysAutoResize
 	);
@@ -476,15 +482,18 @@ void update([[maybe_unused]] double time) {
 }
 
 void render(const graphics::internal::FrameData& fd) {
-	const VkResult upload_result = vmaCopyMemoryToAllocation(
-		graphics::internal::context.allocator,
-		&lighting_settings,
-		lighting_allocation,
-		0,
-		sizeof(lighting_settings)
-	);
+	const int count = second_model ? 2 : 1;
+    bool uploaded = lighting_buffer.write(&lighting_settings, sizeof(lighting_settings));
+    for (int i = 0; i < count; ++i) {
+        FigureSettings model = figure_settings;
+        if (second_model) {
+            for (int k = 0; k < 3; ++k) model.scale[k] *= 0.48f;
+            model.position[0] += i == 0 ? -0.9f : 0.9f;
+        }
+        uploaded = uploaded && model_buffer.write(&model, sizeof(model), i * model_stride);
+    }
 
-	vkResetCommandBuffer(fd.command_buffer, 0);
+    vkResetCommandBuffer(fd.command_buffer, 0);
 
 	VkCommandBufferBeginInfo begin_info{};
 	begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
@@ -536,39 +545,26 @@ void render(const graphics::internal::FrameData& fd) {
 
 	vkCmdSetViewport(fd.command_buffer, 0, 1, &viewport);
 
-	vkCmdSetViewport(fd.command_buffer, 0, 1, &viewport);
-
 	VkRect2D scissor{};
 	scissor.extent = context.swapchain_extent;
 
 	vkCmdSetScissor(fd.command_buffer, 0, 1, &scissor);
 
-	vkCmdPushConstants(
-		fd.command_buffer,
-		pipeline_layout,
-		VK_SHADER_STAGE_VERTEX_BIT |
-		VK_SHADER_STAGE_FRAGMENT_BIT,
-		0,
-		sizeof(figure_settings),
-		&figure_settings
-	);
+	VkDeviceSize offset = 0;
+    vkCmdBindVertexBuffers(fd.command_buffer, 0, 1, &vertex_buffer.handle, &offset);
+    vkCmdBindIndexBuffer(fd.command_buffer, index_buffer.handle, 0, VK_INDEX_TYPE_UINT16);
 
-	vkCmdBindDescriptorSets(
-		fd.command_buffer,
-		VK_PIPELINE_BIND_POINT_GRAPHICS,
-		pipeline_layout,
-		0,
-		1,
-		&lighting_set,
-		0,
-		nullptr
-	);
+    for (int i = 0; uploaded && i < count; ++i) {
+        const Effect effect{elapsed, animated[i]};
+        vkCmdPushConstants(fd.command_buffer, pipeline_layout, VK_SHADER_STAGE_FRAGMENT_BIT,
+                           0, sizeof(effect), &effect);
+        const uint32_t dynamic_offset = i * model_stride;
+        vkCmdBindDescriptorSets(fd.command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                pipeline_layout, 0, 1, &materials[selected[i]], 1, &dynamic_offset);
+        vkCmdDrawIndexed(fd.command_buffer, 108, 1, 0, 0, 0);
+    }
 
-	if (upload_result == VK_SUCCESS) {
-		vkCmdDraw(fd.command_buffer, 108, 1, 0, 0);
-	}
-
-	vkCmdEndRenderPass(fd.command_buffer);
+    vkCmdEndRenderPass(fd.command_buffer);
 	vkEndCommandBuffer(fd.command_buffer);
 }
 

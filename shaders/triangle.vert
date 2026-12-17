@@ -3,8 +3,7 @@
 layout(location = 0) flat out vec3 world_normal;
 layout(location = 1) out vec3 world_position;
 
-layout(push_constant) uniform FigureSettings {
-    vec4 rgba;
+layout(std140, set=0, binding=1) uniform FigureSettings {
     vec4 rotation;
     vec4 position;
     vec4 scale;
@@ -16,52 +15,14 @@ layout(push_constant) uniform FigureSettings {
     int perspective;
 } settings;
 
-const float t = (1.0 + sqrt(5.0)) / 2.0;
-const float r = 1.0 / t;
-
-const vec3 vertices[20] = vec3[](
-    vec3(-1.0, -1.0, -1.0), vec3(-1.0, -1.0,  1.0),
-    vec3(-1.0,  1.0, -1.0), vec3(-1.0,  1.0,  1.0),
-    vec3( 1.0, -1.0, -1.0), vec3( 1.0, -1.0,  1.0),
-    vec3( 1.0,  1.0, -1.0), vec3( 1.0,  1.0,  1.0),
-
-    vec3(0.0, -r, -t), vec3(0.0, -r, t),
-    vec3(0.0,  r, -t), vec3(0.0,  r, t),
-
-    vec3(-r, -t, 0.0), vec3(-r, t, 0.0),
-    vec3( r, -t, 0.0), vec3( r, t, 0.0),
-
-    vec3(-t, 0.0, -r), vec3(t, 0.0, -r),
-    vec3(-t, 0.0,  r), vec3(t, 0.0,  r)
-);
-
-const int face_vertices[60] = int[](
-     3, 11,  7, 15, 13,
-     7, 19, 17,  6, 15,
-    17,  4,  8, 10,  6,
-     8,  0, 16,  2, 10,
-     0, 12,  1, 18, 16,
-     6, 10,  2, 13, 15,
-     2, 16, 18,  3, 13,
-    18,  1,  9, 11,  3,
-     4, 14, 12,  0,  8,
-    11,  9,  5, 19,  7,
-    19,  5, 14,  4, 17,
-     1, 12, 14,  5,  9
-);
-
-const int face_triangles[9] = int[](
-    0, 1, 2,
-    0, 2, 3,
-    0, 3, 4
-);
+layout(location = 0) in vec3 position;
+layout(location = 1) in vec3 normal;
+layout(location = 2) in vec2 uv;
+layout(location = 2) out vec2 f_uv;
 
 void main() {
-    int face_id = gl_VertexIndex / 9;
-    int local_vertex = face_triangles[gl_VertexIndex % 9];
-    int vertex_id = face_vertices[face_id * 5 + local_vertex];
-
-    vec3 point = vertices[vertex_id] * settings.scale.xyz;
+    f_uv = uv;
+    vec3 point = position * settings.scale.xyz;
 
     float ax = settings.rotation.x;
     float ay = settings.rotation.y;
@@ -135,23 +96,8 @@ void main() {
     }
 
     gl_Position = projection * vec4(point, 1.0);
-    
-    int face_start = face_id * 5;
 
-    vec3 a = vertices[face_vertices[face_start]];
-    vec3 b = vertices[face_vertices[face_start + 1]];
-    vec3 c = vertices[face_vertices[face_start + 2]];
-
-    vec3 edge_ab = (b - a) * settings.scale.xyz;
-    vec3 edge_ac = (c - a) * settings.scale.xyz;
-
-    vec3 normal = normalize(cross(edge_ab, edge_ac));
-
-    if (dot(normal, a * settings.scale.xyz) < 0.0) {
-        normal = -normal;
-    }
-
-    world_normal = normalize(
-        rotation_z * rotation_x * rotation_y * normal
-    );
+    // Inverse transpose of rotation * scale for a surface normal.
+    world_normal = normalize(rotation_z * rotation_x * rotation_y *
+                             (normal / settings.scale.xyz));
 }

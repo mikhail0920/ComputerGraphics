@@ -5,8 +5,7 @@ layout(location = 1) in vec3 world_position;
 
 layout(location = 0) out vec4 out_color;
 
-layout(push_constant) uniform FigureSettings {
-    vec4 rgba;
+layout(std140, set=0, binding=1) uniform FigureSettings {
     vec4 rotation;
     vec4 position;
     vec4 scale;
@@ -25,6 +24,16 @@ layout(std140, set=0, binding=0) uniform LightingSettings {
     vec4 specular;
     vec4 material;
 } lighting;
+
+layout(location = 2) in vec2 f_uv;
+layout(set=0, binding=2) uniform sampler2D albedo_map;
+layout(set=0, binding=3) uniform sampler2D specular_map;
+layout(set=0, binding=4) uniform sampler2D emissive_map;
+
+layout(push_constant) uniform Effect {
+    float time;
+    int enabled;
+} effect;
 
 void main() {
     vec3 N = normalize(world_normal);
@@ -50,7 +59,14 @@ void main() {
         );
     }
 
-    vec3 albedo = settings.rgba.rgb;
+    vec3 albedo = texture(albedo_map, f_uv).rgb;
+    if (effect.enabled != 0) {
+        float t = effect.time;
+        vec2 shift = 0.08 * vec2(cos(t), sin(t));
+        vec3 second = texture(albedo_map, f_uv + shift).rgb;
+        vec3 tint = 1.0 + 0.35 * cos(t + vec3(0.0, 2.1, 4.2));
+        albedo = mix(albedo, second, 0.35) * tint;
+    }
 
     float diffuse_factor = max(dot(N, L), 0.0);
     float specular_factor = 0.0;
@@ -64,11 +80,13 @@ void main() {
 
     vec3 diffuse = diffuse_factor * albedo;
 
-    vec3 specular = lighting.specular.rgb * lighting.material.y * specular_factor;
+    vec3 specular = lighting.specular.rgb * lighting.material.y * specular_factor
+                  * texture(specular_map, f_uv).rgb;
 
     vec3 result =
         ambient +
         light_color * light_intensity * (diffuse + specular);
 
-    out_color = vec4(result, settings.rgba.a);
+    result += texture(emissive_map, f_uv).rgb;
+    out_color = vec4(result, 1.0);
 }
