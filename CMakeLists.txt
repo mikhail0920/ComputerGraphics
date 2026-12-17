@@ -93,7 +93,7 @@ if(GLSLC_FOUND)
 		add_custom_command(
 			OUTPUT ${SHADER_BINARY_PATH}
 			COMMAND glslc ${SHADER_SOURCE} -o ${SHADER_BINARY_PATH}
-			DEPENDS ${SHADER_SOURCE}
+			DEPENDS ${SHADER_SOURCE} ${CMAKE_SOURCE_DIR}/shaders/scene.glsl
 			COMMENT "Compiling ${SHADER_FILE} shader"
 		)
 
@@ -103,6 +103,7 @@ if(GLSLC_FOUND)
 	# To compile shader file, use compile_shader function with a file name
 	# of a shader inside shaders directory. See example below:
 
+	compile_shader(shadow.vert)
 	compile_shader(triangle.vert)
 	compile_shader(triangle.frag)
 

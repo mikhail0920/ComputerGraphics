@@ -1,29 +1,12 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "scene.glsl"
+
 
 layout(location = 0) flat in vec3 world_normal;
 layout(location = 1) in vec3 world_position;
 
 layout(location = 0) out vec4 out_color;
-
-layout(std140, set=0, binding=1) uniform FigureSettings {
-    vec4 rotation;
-    vec4 position;
-    vec4 scale;
-
-    vec4 camera_position;
-    vec4 camera_rotation;
-    float camera_fov;
-
-    int perspective;
-} settings;
-
-layout(std140, set=0, binding=0) uniform LightingSettings {
-    vec4 direction;
-    vec4 color;
-    vec4 ambient;
-    vec4 specular;
-    vec4 material;
-} lighting;
 
 layout(location = 2) in vec2 f_uv;
 layout(set=0, binding=2) uniform sampler2D albedo_map;
@@ -34,6 +17,17 @@ layout(push_constant) uniform Effect {
     float time;
     int enabled;
 } effect;
+
+layout(location = 3) in vec4 shadow_position;
+layout(set=0, binding=5) uniform sampler2DShadow shadow_map;
+
+float visibility() {
+    vec3 p = shadow_position.xyz / shadow_position.w;
+    vec2 uv = p.xy * 0.5 + 0.5;
+    if (p.z < 0.0 || p.z > 1.0 || any(lessThan(uv, vec2(0))) || any(greaterThan(uv, vec2(1))))
+        return 1.0;
+    return texture(shadow_map, vec3(uv, p.z));
+}
 
 void main() {
     vec3 N = normalize(world_normal);
@@ -85,7 +79,7 @@ void main() {
 
     vec3 result =
         ambient +
-        light_color * light_intensity * (diffuse + specular);
+        visibility() * light_color * light_intensity * (diffuse + specular);
 
     result += texture(emissive_map, f_uv).rgb;
     out_color = vec4(result, 1.0);

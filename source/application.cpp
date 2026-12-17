@@ -1,6 +1,6 @@
 #include "application.hpp"
 #include "dodecahedron.hpp"
-#include "upload.hpp"
+#include "shadow.hpp"
 #include <cstddef>
 
 #include <imgui.h>
@@ -22,8 +22,8 @@ struct alignas(16) FigureSettings {
     float position[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     float scale[4] = {1.0f, 1.0f, 1.0f, 0.0f};
 
-	float camera_position[4] = {0.0f, 0.0f, 5.0f, 0.0f};
-    float camera_rotation[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+	float camera_position[4] = {0.0f, 3.0f, 7.0f, 0.0f};
+    float camera_rotation[4] = {-0.41f, 0.0f, 0.0f, 0.0f};
     float camera_fov = 50.0f;
 
     int32_t perspective = 1;
@@ -31,14 +31,16 @@ struct alignas(16) FigureSettings {
 
 FigureSettings figure_settings;
 
-struct LightingSettings {
-    float direction[4] = {-1.0f, -1.0f, -1.0f, 0.0f};
+struct alignas(16) LightingSettings {
+    float direction[4] = {0.65f, -1.0f, -0.4f, 0.0f};
     float color[4] = {1.0f, 1.0f, 1.0f, 0.8f};
     float ambient[4] = {1.0f, 1.0f, 1.0f, 0.12f};
     float specular[4] = {1.0f, 1.0f, 1.0f, 0.0f};
     float material[4] = {32.0f, 0.5f, 0.0f, 0.0f};
+    float shadow_width = 12.0f;
 };
 
+ShadowMap shadow;
 LightingSettings lighting_settings;
 
 Buffer vertex_buffer, index_buffer, lighting_buffer, model_buffer;
@@ -88,15 +90,25 @@ bool create_shader_module(const std::vector<uint32_t>& code, VkShaderModule& mod
 
 bool create_resources() {
     Dodecahedron mesh;
-    if (!upload_geometry(vertex_buffer, mesh.vertices, sizeof(mesh.vertices), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT) ||
-        !upload_geometry(index_buffer, mesh.indices, sizeof(mesh.indices), VK_BUFFER_USAGE_INDEX_BUFFER_BIT))
-        return false;
+    // A horizontal floor shares the buffers with the dodecahedron.
+    std::vector<Vertex> vertices(mesh.vertices, mesh.vertices + 60);
+    vertices.insert(vertices.end(), {
+        {{-6, -1.85f, -6}, {0,1,0}, {0,0}},
+        {{ 6, -1.85f, -6}, {0,1,0}, {3,0}},
+        {{ 6, -1.85f,  6}, {0,1,0}, {3,3}},
+        {{-6, -1.85f,  6}, {0,1,0}, {0,3}}
+    });
+    std::vector<uint16_t> indices(mesh.indices, mesh.indices + 108);
+    indices.insert(indices.end(), {60,62,61, 60,63,62});
+    if (!upload_geometry(vertex_buffer, vertices.data(), vertices.size()*sizeof(Vertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT) ||
+        !upload_geometry(index_buffer, indices.data(), indices.size()*sizeof(uint16_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT) ||
+        !shadow.create()) return false;
 
     VkPhysicalDeviceProperties props;
     vkGetPhysicalDeviceProperties(context.physical_device, &props);
     const auto alignment = props.limits.minUniformBufferOffsetAlignment;
     model_stride = (sizeof(FigureSettings) + alignment - 1) / alignment * alignment;
-    if (!model_buffer.create(2 * model_stride, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, true) ||
+    if (!model_buffer.create(3 * model_stride, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, true) ||
         !lighting_buffer.create(sizeof(LightingSettings), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, true))
         return false;
 
@@ -113,14 +125,15 @@ bool create_resources() {
     constexpr auto frag = VK_SHADER_STAGE_FRAGMENT_BIT;
     constexpr auto texture = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     VkDescriptorSetLayoutBinding bindings[] = {
-        {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, frag, nullptr},
+        {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, frag | VK_SHADER_STAGE_VERTEX_BIT, nullptr},
         {1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1, frag | VK_SHADER_STAGE_VERTEX_BIT, nullptr},
         {2, texture, 1, frag, nullptr},
         {3, texture, 1, frag, nullptr},
-        {4, texture, 1, frag, nullptr}
+        {4, texture, 1, frag, nullptr},
+        {5, texture, 1, frag, nullptr}
     };
     VkDescriptorSetLayoutCreateInfo layout{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    layout.bindingCount = 5;
+    layout.bindingCount = 6;
     layout.pBindings = bindings;
     if (vkCreateDescriptorSetLayout(context.device, &layout, nullptr, &material_layout) != VK_SUCCESS)
         return false;
@@ -128,7 +141,7 @@ bool create_resources() {
     VkDescriptorPoolSize sizes[] = {
         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 3},
         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 3},
-        {texture, 9}
+        {texture, 12}
     };
     VkDescriptorPoolCreateInfo pool{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pool.maxSets = 3;
@@ -150,9 +163,9 @@ bool create_resources() {
         alloc.pSetLayouts = &material_layout;
         if (vkAllocateDescriptorSets(context.device, &alloc, &materials[i]) != VK_SUCCESS) return false;
 
-        VkDescriptorImageInfo images[3]{};
-        VkWriteDescriptorSet writes[5]{};
-        for (int j = 0; j < 5; ++j) {
+        VkDescriptorImageInfo images[4]{};
+        VkWriteDescriptorSet writes[6]{};
+        for (int j = 0; j < 6; ++j) {
             auto& write = writes[j];
             write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             write.dstSet = materials[i];
@@ -162,11 +175,13 @@ bool create_resources() {
             if (j < 2) {
                 write.pBufferInfo = j == 0 ? &light : &model;
             } else {
-                images[j-2] = {sampler, maps[i][j-2], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+                images[j-2] = j == 5
+                    ? VkDescriptorImageInfo{shadow.sampler, shadow.depth.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}
+                    : VkDescriptorImageInfo{sampler, maps[i][j-2], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
                 write.pImageInfo = &images[j-2];
             }
         }
-        vkUpdateDescriptorSets(context.device, 5, writes, 0, nullptr);
+        vkUpdateDescriptorSets(context.device, 6, writes, 0, nullptr);
     }
     return true;
 }
@@ -214,7 +229,8 @@ bool create_graphics_pipeline(){
 
 	const VkDynamicState dynamic_states[] = {
 		VK_DYNAMIC_STATE_VIEWPORT,
-		VK_DYNAMIC_STATE_SCISSOR
+		VK_DYNAMIC_STATE_SCISSOR,
+        VK_DYNAMIC_STATE_DEPTH_BIAS
 	};
 
 	VkPipelineDynamicStateCreateInfo dynamic_state{};
@@ -303,7 +319,26 @@ bool create_graphics_pipeline(){
 		&graphics_pipeline
 	);
 
-	return result == VK_SUCCESS;
+	if (result != VK_SUCCESS) return false;
+
+    // Reuse the main pipeline state, keeping only positions and depth.
+    std::vector<uint32_t> code;
+    VkShaderModule module{};
+    if (!read_spirv("shaders/shadow.vert.spv", code) || !create_shader_module(code, module))
+        return false;
+    VkPipelineRenderingCreateInfo rendering{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+    rendering.depthAttachmentFormat = ShadowMap::format;
+    pipeline_info.pNext = &rendering;
+    pipeline_info.renderPass = VK_NULL_HANDLE;
+    pipeline_info.stageCount = 1;
+    shader_stages[0].module = module;
+    vertex_input.vertexAttributeDescriptionCount = 1;
+    color_blend.attachmentCount = 0;
+    rasterization.depthBiasEnable = VK_TRUE;
+    dynamic_state.dynamicStateCount = 3;
+    result = vkCreateGraphicsPipelines(context.device, VK_NULL_HANDLE, 1, &pipeline_info, nullptr, &shadow.pipeline);
+    vkDestroyShaderModule(context.device, module, nullptr);
+    return result == VK_SUCCESS;
 }
 
 bool initialize() {
@@ -332,7 +367,8 @@ void shutdown() {
 	auto& context = graphics::internal::context;
 	vkQueueWaitIdle(context.graphics_queue);
 
-	vkDestroyPipeline(context.device, graphics_pipeline, nullptr);
+	shadow.destroy();
+    vkDestroyPipeline(context.device, graphics_pipeline, nullptr);
 	vkDestroyPipelineLayout(context.device, pipeline_layout, nullptr);
 
 	vkDestroyDescriptorPool(context.device, material_pool, nullptr);
@@ -355,7 +391,7 @@ void shutdown() {
 void update(double time) {
     elapsed = static_cast<float>(time);
     ImGui::SetNextWindowPos({12, 12}, ImGuiCond_FirstUseEver);
-    ImGui::Begin("Lab 3", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
+    ImGui::Begin("Lab 4", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
     ImGui::Text("Variant 10: dodecahedron");
 
     ImGui::RadioButton(
@@ -426,6 +462,7 @@ void update(double time) {
     if (ImGui::Button("Reset all")) {
         figure_settings = FigureSettings{};
 		lighting_settings = LightingSettings{};
+        shadow.bias = 1.5f;
         selected[0] = 0;
         selected[1] = 1;
         animated[0] = animated[1] = second_model = false;
@@ -440,7 +477,12 @@ void update(double time) {
 		ImGuiWindowFlags_AlwaysAutoResize
 	);
 
-	ImGui::Text("Directional light");
+	ImGui::Text("Shadows");
+    ImGui::SliderFloat("Ortho width", &lighting_settings.shadow_width, 2.0f, 30.0f,
+                       "%.1f", ImGuiSliderFlags_AlwaysClamp);
+    ImGui::SliderFloat("Depth bias", &shadow.bias, 0.0f, 6.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+    ImGui::Separator();
+    ImGui::Text("Directional light");
 
 	ImGui::SliderFloat3(
 		"Light direction", lighting_settings.direction, -1.0f, 1.0f
@@ -481,6 +523,26 @@ void update(double time) {
 	ImGui::End();
 }
 
+void draw_scene(VkCommandBuffer cmd, int count, bool depth_only) {
+    VkDeviceSize offset = 0;
+    vkCmdBindVertexBuffers(cmd, 0, 1, &vertex_buffer.handle, &offset);
+    vkCmdBindIndexBuffer(cmd, index_buffer.handle, 0, VK_INDEX_TYPE_UINT16);
+
+    for (int i = 0; i <= count; ++i) {
+        const bool floor = i == count;
+        const int material = floor ? 1 : selected[i];
+        if (!depth_only) {
+            const Effect effect{elapsed, !floor && animated[i]};
+            vkCmdPushConstants(cmd, pipeline_layout, VK_SHADER_STAGE_FRAGMENT_BIT,
+                           0, sizeof(effect), &effect);
+        }
+        const uint32_t dynamic_offset = (floor ? 2 : i) * model_stride;
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                pipeline_layout, 0, 1, &materials[material], 1, &dynamic_offset);
+        vkCmdDrawIndexed(cmd, floor ? 6 : 108, 1, floor ? 108 : 0, 0, 0);
+    }
+}
+
 void render(const graphics::internal::FrameData& fd) {
 	const int count = second_model ? 2 : 1;
     bool uploaded = lighting_buffer.write(&lighting_settings, sizeof(lighting_settings));
@@ -493,12 +555,22 @@ void render(const graphics::internal::FrameData& fd) {
         uploaded = uploaded && model_buffer.write(&model, sizeof(model), i * model_stride);
     }
 
+    FigureSettings floor = figure_settings;
+    std::fill_n(floor.rotation, 3, 0.0f);
+    std::fill_n(floor.position, 3, 0.0f);
+    std::fill_n(floor.scale, 3, 1.0f);
+    uploaded = uploaded && model_buffer.write(&floor, sizeof(floor), 2 * model_stride);
+
     vkResetCommandBuffer(fd.command_buffer, 0);
 
 	VkCommandBufferBeginInfo begin_info{};
 	begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
 
 	vkBeginCommandBuffer(fd.command_buffer, &begin_info);
+
+    shadow.begin(fd.command_buffer);
+    if (uploaded) draw_scene(fd.command_buffer, count, true);
+    shadow.end(fd.command_buffer);
 
 	VkClearValue clear_values[2]{};
 	clear_values[0].color = {{0.1f, 0.1f, 0.2f, 1.0f}};
@@ -550,19 +622,7 @@ void render(const graphics::internal::FrameData& fd) {
 
 	vkCmdSetScissor(fd.command_buffer, 0, 1, &scissor);
 
-	VkDeviceSize offset = 0;
-    vkCmdBindVertexBuffers(fd.command_buffer, 0, 1, &vertex_buffer.handle, &offset);
-    vkCmdBindIndexBuffer(fd.command_buffer, index_buffer.handle, 0, VK_INDEX_TYPE_UINT16);
-
-    for (int i = 0; uploaded && i < count; ++i) {
-        const Effect effect{elapsed, animated[i]};
-        vkCmdPushConstants(fd.command_buffer, pipeline_layout, VK_SHADER_STAGE_FRAGMENT_BIT,
-                           0, sizeof(effect), &effect);
-        const uint32_t dynamic_offset = i * model_stride;
-        vkCmdBindDescriptorSets(fd.command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                pipeline_layout, 0, 1, &materials[selected[i]], 1, &dynamic_offset);
-        vkCmdDrawIndexed(fd.command_buffer, 108, 1, 0, 0, 0);
-    }
+	if (uploaded) draw_scene(fd.command_buffer, count, false);
 
     vkCmdEndRenderPass(fd.command_buffer);
 	vkEndCommandBuffer(fd.command_buffer);
