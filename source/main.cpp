@@ -3,6 +3,13 @@
 
 #include <iostream>
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <filesystem>
+#endif
+
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
 
@@ -24,6 +31,23 @@ GLFWwindow* glfw_window;
 } // namespace
 
 int main() {
+#ifdef _WIN32
+    // Resolve shaders and textures from the executable, including build-ninja/.
+    namespace fs = std::filesystem;
+    wchar_t path[32768];
+    const DWORD length = GetModuleFileNameW(nullptr, path, 32768);
+    if (length && length < 32768) {
+        const auto dir = fs::path(path).parent_path();
+        std::error_code ec;
+        for (const auto& root : {dir, dir.parent_path()}) {
+            if (fs::exists(root / "shaders/triangle.vert.spv", ec) &&
+                fs::is_directory(root / "textures", ec)) {
+                fs::current_path(root, ec);
+                if (!ec) break;
+            }
+        }
+    }
+#endif
 	int status = EXIT_SUCCESS;
 
 	if (!glfwInit()) {
@@ -99,5 +123,5 @@ err_imgui_init:
 err_null_window:
 	glfwTerminate();
 
-	return 0;
+	return status;
 }
