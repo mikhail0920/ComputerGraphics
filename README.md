@@ -1,66 +1,35 @@
-# 🌋 Vulkan Starter App
+# Компьютерная графика · Вариант 10
 
-## Getting started
+В каждой лабораторной я дорабатывал одну и ту же сцену с додекаэдром. Чтобы посмотреть итоговый вариант с текстурами, освещением и тенями, переключитесь на `lab-4`. В `master` остался [стартовый проект](https://github.com/vladeemerr/vulkan-starter-app).
 
-You need C++ compiler, Vulkan SDK and CMake installed before you can build this project.
+## Что в ветках
 
-This project uses C++20 standard and thus requires either of those compilers:
-- GCC 10.X
-- Clang 10
-- Microsoft Visual Studio 2019
+| Ветка | Что можно посмотреть |
+| --- | --- |
+| `lab-1` | Вращение, перенос и масштабирование додекаэдра. Переключение между ортографической и перспективной проекциями. |
+| `lab-2` | Управление камерой, направленный свет и блики по модели Блинна — Фонга. |
+| `lab-2-diamond` | Вариант второй работы с полупрозрачными гранями. Чем острее угол взгляда к поверхности, тем сильнее отражение (эффект Френеля). |
+| `lab-3` | Выбор материала для каждого из двух объектов, карты блеска и свечения, анимация текстуры. |
+| `lab-4` | Додекаэдр отбрасывает тень на деревянный пол. Программа каждый кадр строит карту глубины со стороны источника света. |
 
-This is officially tested on *Windows* and *GNU/Linux platforms*, no *macOS* support yet.
-If you have a working macOS solution of this code, consider submitting a PR so others
-can build this example code without a hassle!
+## Сборка и запуск на Windows
 
-<ins>**1. Downloading the repository**</ins>
+Понадобятся Git, CMake 3.20 или новее, Ninja, компилятор с поддержкой C++20 и [Vulkan SDK](https://vulkan.lunarg.com/sdk/home#windows). Проверьте, что команда `glslc --version` работает в PowerShell. Для четвёртой работы видеокарта и драйвер должны поддерживать Vulkan 1.3 и динамический рендеринг.
 
-Start by cloning the repository with `git clone --depth 1 https://github.com/vladeemerr/vulkan-starter-app`
+Откройте PowerShell в корне репозитория и выберите ветку. Например, для четвёртой работы выполните
 
-This repository does not contain any submodules, it utilizes CMake's `FetchContent` feature instead.
-
-<ins>**2. Configuring the project**</ins>
-
-Run either one of the CMake lines to download dependencies and configure the project:
-
-```bash
-cmake --preset debug       # for GNU/Linux (GCC/Clang)
-cmake --preset msvc-debug  # for Windows (Visual Studio 2019)
-cmake --preset mingw-debug # for Windows (MinGW)
+```powershell
+git switch lab-4
+cmake --preset debug
+cmake --build build-debug --parallel
+.\build-debug\vulkan-starter-app.exe
 ```
 
-If you wish to build in `release` mode, change `debug` to `release`.
+При первой сборке CMake скачает GLFW, vk-bootstrap, Vulkan Memory Allocator и Dear ImGui. Шейдеры скомпилируются автоматически.
 
-If changes are made (added/removed files), or if you want to regenerate project files, rerun the command above.
+После смены ветки повторите обе команды CMake и запустите программу заново. В первых двух работах запускайте её из корня проекта, иначе она не найдёт папку `shaders`.
 
-<ins>**3. Building**</ins>
+## Что попробовать
 
-To build the project, use the line below. You are most likely using `debug` preset, so
-the directory that will eventually contain your build files is named `build-debug`.
-
-Likewise for `release` that directory will be named `build-release`
-
-Run one those commands, depending on which preset you chose:
-
-```bash
-cmake --build build-debug --parallel # for debug
-cmake --build build-release --parallel # for release
-```
-
-### Running
-
-`build-*` directory will contain the executable in one of the subdirectories after successful build.
-
-For `msvc-{debug|release}` builds output subdirectory is set to `Debug` or `Release` respectively.
-For other configurations output subdirectory is set to `vulkan-starter-app`.
-
-**Make sure your working directory is set to the project root!**
-Project root is where this README file resides. Otherwise, the
-code responsible for loading shaders or other resources from files will fail,
-because relative paths are used.
-
-### Compiling shaders
-
-`CMakeLists.txt` has a build recipe for compiling shader files
-along with an application. Look for a comment in this file to see
-how to compile your shaders.
+- **Свечение в третьей работе.** Выберите `Enamel + brass + glow` и установите `Light intensity` и `Ambient intensity` в ноль. На тёмных гранях останется бирюзовый узор.
+- **Тени в четвёртой работе.** Измените первый компонент `Light direction` с 0,65 на −0,85. Тень перейдёт на другую сторону. Уменьшите `Depth bias` до нуля, чтобы увидеть полосы самозатенения. Кнопка `Reset all` вернёт исходные настройки.
