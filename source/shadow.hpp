@@ -55,7 +55,6 @@ struct ShadowMap {
         barrier.image = depth.image;
         barrier.subresourceRange = range;
         barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        // The entire map is cleared each frame, so discard the previous contents.
         barrier.oldLayout = writing ? VK_IMAGE_LAYOUT_UNDEFINED : attachment;
         barrier.newLayout = writing ? attachment : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         barrier.srcAccessMask = writing ? 0 : VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
@@ -99,4 +98,4 @@ struct ShadowMap {
     }
 };
 
-} // namespace application
+}
